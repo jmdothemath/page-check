@@ -10,6 +10,15 @@
 </style></head>
 <body><main class="app">
 <header class="top"><div><div class="brand">페이지 <span>체크</span></div><div class="sub">읽은 만큼, 초록색으로 채워요.</div></div><button class="secondary small" id="addBookTop">＋ 책 추가</button></header>
+<section class="panel" id="accountPanel">
+ <div class="section-title">계정 로그인 · 기기 간 동기화</div>
+ <div id="signedOut">
+  <div class="fields"><div><label for="authEmail">이메일</label><input id="authEmail" type="email" autocomplete="email" placeholder="이메일 주소"></div><div><label for="authPassword">비밀번호</label><input id="authPassword" type="password" autocomplete="current-password" placeholder="비밀번호 (6자 이상)"></div></div>
+  <div class="row" style="margin-top:12px"><button class="primary grow" id="signUpBtn">회원가입</button><button class="secondary grow" id="signInBtn">로그인</button></div>
+  <div class="hint" style="margin-top:8px">같은 이메일 계정으로 로그인하면 다른 기기에서도 독서 기록을 불러올 수 있어요.</div>
+ </div>
+ <div id="signedIn" class="hidden"><div class="row between"><div class="grow"><strong id="accountEmail"></strong><div class="hint" id="syncStatus" style="margin-top:4px">동기화 준비 중</div></div><button class="ghost small" id="signOutBtn">로그아웃</button></div></div>
+</section>
 <div id="bookTabs" class="booktabs"></div>
 <section class="panel" id="mainPanel">
  <div class="row between"><div class="grow"><div class="booktitle" id="bookTitle">책을 추가해 주세요</div><div class="muted" id="bookMeta" style="font-size:12px;margin-top:4px"></div></div><button class="ghost small" id="editBook">책 정보 수정</button></div>
@@ -27,12 +36,28 @@
 </section>
 <section class="panel"><div class="row between"><div class="section-title" style="margin:0">읽은 구간</div><span class="muted" id="rangeCount" style="font-size:11px"></span></div><div class="range-list" id="rangeList" style="margin-top:10px"></div></section>
 <section class="panel"><div class="section-title">날짜별 기록</div><div id="history"></div></section>
-<div class="foot">기록은 현재 사용 중인 브라우저에 자동 저장됩니다.</div>
+<div class="foot">로그인하면 기록이 계정에 저장되어 다른 기기와 동기화됩니다.</div>
 </main><div class="toast" id="toast"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
+const SUPABASE_URL='https://zuquiampitatkceccywq.supabase.co';
+const SUPABASE_PUBLISHABLE_KEY='sb_publishable_4yRZoUGSg_J6E_W77mDFDQ_di2dt3Qf';
+const supabaseClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
+let currentUser=null, cloudReady=false, syncTimer=null, syncing=false;
+function setSyncStatus(message){const el=document.getElementById('syncStatus');if(el)el.textContent=message}
+function setAccountUI(user){currentUser=user;document.getElementById('signedOut').classList.toggle('hidden',!!user);document.getElementById('signedIn').classList.toggle('hidden',!user);document.getElementById('accountEmail').textContent=user?.email||''}
+function mergeData(a,b){const out={books:[],activeId:b.activeId||a.activeId||null};const map=new Map();for(const src of [a,b])for(const book of (src?.books||[])){if(!map.has(book.id)){map.set(book.id,{...book,ranges:[...(book.ranges||[])]})}else{const old=map.get(book.id);const ids=new Set(old.ranges.map(r=>r.id));for(const r of (book.ranges||[]))if(!ids.has(r.id)){old.ranges.push(r);ids.add(r.id)}old.title=book.title||old.title;old.total=book.total||old.total}}out.books=[...map.values()];if(!out.books.some(x=>x.id===out.activeId))out.activeId=out.books[0]?.id||null;return out}
+async function syncToCloud(){if(!currentUser||!cloudReady||syncing)return;syncing=true;setSyncStatus('저장 중…');try{const {error}=await supabaseClient.from('page_check_data').upsert({user_id:currentUser.id,data:data,updated_at:new Date().toISOString()},{onConflict:'user_id'});if(error)throw error;setSyncStatus('모든 기기에 동기화됨')}catch(e){console.error(e);setSyncStatus('동기화 실패: '+(e.message||'네트워크를 확인해 주세요.'))}finally{syncing=false}}
+function scheduleSync(){if(!currentUser||!cloudReady)return;clearTimeout(syncTimer);syncTimer=setTimeout(syncToCloud,500)}
+async function initializeAccount(){const {data:{session}}=await supabaseClient.auth.getSession();if(session)await handleSignedIn(session.user);else setAccountUI(null);supabaseClient.auth.onAuthStateChange((_event,session)=>{if(session?.user){setTimeout(()=>handleSignedIn(session.user),0)}else{currentUser=null;cloudReady=false;setAccountUI(null)}})}
+async function handleSignedIn(user){setAccountUI(user);cloudReady=false;setSyncStatus('기존 기록 확인 중…');try{const {data:row,error}=await supabaseClient.from('page_check_data').select('data').eq('user_id',user.id).maybeSingle();if(error)throw error;const localHas=data.books.length>0;if(row?.data){data=mergeData(data,row.data);activeId=data.activeId||data.books[0]?.id||null;saveLocalOnly();}else if(localHas){/* First login: preserve and upload this device's existing records. */}cloudReady=true;await syncToCloud();render();}catch(e){console.error(e);setSyncStatus('기록을 불러오지 못했어요: '+(e.message||'설정을 확인해 주세요.'))}}
+async function signUp(){const email=document.getElementById('authEmail').value.trim(),password=document.getElementById('authPassword').value;if(!email||password.length<6){toast('이메일과 6자 이상의 비밀번호를 입력해 주세요.');return}const {data:result,error}=await supabaseClient.auth.signUp({email,password});if(error){toast(error.message);return}if(result.session){toast('회원가입 및 로그인 완료!')}else{toast('가입 확인 이메일을 확인해 주세요.')}}
+async function signIn(){const email=document.getElementById('authEmail').value.trim(),password=document.getElementById('authPassword').value;if(!email||!password){toast('이메일과 비밀번호를 입력해 주세요.');return}const {error}=await supabaseClient.auth.signInWithPassword({email,password});if(error)toast(error.message);else toast('로그인되었습니다.')}
+document.getElementById('signUpBtn').onclick=signUp;document.getElementById('signInBtn').onclick=signIn;document.getElementById('signOutBtn').onclick=async()=>{await supabaseClient.auth.signOut();toast('로그아웃했습니다.')};
 const KEY='page-check-v1';let data=load();let activeId=data.activeId||data.books[0]?.id||null;
 function load(){try{const x=JSON.parse(localStorage.getItem(KEY));if(x&&Array.isArray(x.books))return x}catch(e){}return {books:[],activeId:null}}
-function save(){data.activeId=activeId;localStorage.setItem(KEY,JSON.stringify(data))}
+function saveLocalOnly(){data.activeId=activeId;localStorage.setItem(KEY,JSON.stringify(data))}
+function save(){saveLocalOnly();scheduleSync()}
 function book(){return data.books.find(b=>b.id===activeId)}
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7)}
 function toast(s){const t=document.getElementById('toast');t.textContent=s;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),1900)}
@@ -52,6 +77,6 @@ function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;',
 function addBook(existing){const title=prompt('책 제목을 입력하세요.',existing?.title||'');if(title===null)return;if(!title.trim()){toast('책 제목을 입력해 주세요.');return}const totalRaw=prompt('책의 전체 페이지 수를 입력하세요.',existing?.total||'500');if(totalRaw===null)return;const total=Number(totalRaw);if(!Number.isInteger(total)||total<1||total>10000){toast('전체 페이지 수는 1~10,000 사이로 입력해 주세요.');return}if(existing){existing.title=title.trim();existing.total=total;existing.ranges=existing.ranges.filter(r=>r.to<=total)}else{const b={id:uid(),title:title.trim(),total,ranges:[]};data.books.push(b);activeId=b.id}save();render();toast(existing?'책 정보를 수정했어요.':'책을 추가했어요.')}
 document.getElementById('addBookTop').onclick=()=>addBook();document.getElementById('editBook').onclick=()=>{const b=book();if(b)addBook(b)};
 document.getElementById('addRange').onclick=()=>{const b=book();if(!b)return;const from=Number(document.getElementById('fromPage').value),to=Number(document.getElementById('toPage').value),date=document.getElementById('readDate').value;if(!Number.isInteger(from)||!Number.isInteger(to)||from<1||to<from||to>b.total){toast(`1~${b.total}쪽 범위에서 올바르게 입력해 주세요.`);return}if(!date){toast('읽은 날짜를 선택해 주세요.');return}b.ranges.push({id:uid(),from,to,date});save();document.getElementById('fromPage').value='';document.getElementById('toPage').value='';render();toast('읽은 페이지를 저장했어요.')};
-document.getElementById('readDate').value=new Date().toLocaleDateString('en-CA');render();
+document.getElementById('readDate').value=new Date().toLocaleDateString('en-CA');render();initializeAccount();
 if('serviceWorker'in navigator&&location.protocol.startsWith('http'))window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
 </script></body></html>

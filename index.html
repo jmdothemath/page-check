@@ -43,22 +43,78 @@
 const SUPABASE_URL='https://zuquiampitatkceccywq.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY='sb_publishable_4yRZoUGSg_J6E_W77mDFDQ_di2dt3Qf';
 const supabaseClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
-let currentUser=null, cloudReady=false, syncTimer=null, syncing=false;
+let currentUser=null, cloudReady=false, syncTimer=null, syncingUserId=null, authLoadToken=0;
+const LEGACY_KEY='page-check-v1';
+const LEGACY_OWNER_KEY='page-check-legacy-owner';
+let data={books:[],activeId:null};
+let activeId=null;
+function emptyData(){return {books:[],activeId:null}}
+function validData(x){return x&&Array.isArray(x.books)?x:emptyData()}
+function readStorage(key){try{return validData(JSON.parse(localStorage.getItem(key)))}catch(e){return emptyData()}}
+function userStorageKey(userId){return 'page-check-user-'+userId}
 function setSyncStatus(message){const el=document.getElementById('syncStatus');if(el)el.textContent=message}
 function setAccountUI(user){currentUser=user;document.getElementById('signedOut').classList.toggle('hidden',!!user);document.getElementById('signedIn').classList.toggle('hidden',!user);document.getElementById('accountEmail').textContent=user?.email||''}
-function mergeData(a,b){const out={books:[],activeId:b.activeId||a.activeId||null};const map=new Map();for(const src of [a,b])for(const book of (src?.books||[])){if(!map.has(book.id)){map.set(book.id,{...book,ranges:[...(book.ranges||[])]})}else{const old=map.get(book.id);const ids=new Set(old.ranges.map(r=>r.id));for(const r of (book.ranges||[]))if(!ids.has(r.id)){old.ranges.push(r);ids.add(r.id)}old.title=book.title||old.title;old.total=book.total||old.total}}out.books=[...map.values()];if(!out.books.some(x=>x.id===out.activeId))out.activeId=out.books[0]?.id||null;return out}
-async function syncToCloud(){if(!currentUser||!cloudReady||syncing)return;syncing=true;setSyncStatus('저장 중…');try{const {error}=await supabaseClient.from('page_check_data').upsert({user_id:currentUser.id,data:data,updated_at:new Date().toISOString()},{onConflict:'user_id'});if(error)throw error;setSyncStatus('모든 기기에 동기화됨')}catch(e){console.error(e);setSyncStatus('동기화 실패: '+(e.message||'네트워크를 확인해 주세요.'))}finally{syncing=false}}
-function scheduleSync(){if(!currentUser||!cloudReady)return;clearTimeout(syncTimer);syncTimer=setTimeout(syncToCloud,500)}
-async function initializeAccount(){const {data:{session}}=await supabaseClient.auth.getSession();if(session)await handleSignedIn(session.user);else setAccountUI(null);supabaseClient.auth.onAuthStateChange((_event,session)=>{if(session?.user){setTimeout(()=>handleSignedIn(session.user),0)}else{currentUser=null;cloudReady=false;setAccountUI(null)}})}
-async function handleSignedIn(user){setAccountUI(user);cloudReady=false;setSyncStatus('기존 기록 확인 중…');try{const {data:row,error}=await supabaseClient.from('page_check_data').select('data').eq('user_id',user.id).maybeSingle();if(error)throw error;const localHas=data.books.length>0;if(row?.data){data=mergeData(data,row.data);activeId=data.activeId||data.books[0]?.id||null;saveLocalOnly();}else if(localHas){/* First login: preserve and upload this device's existing records. */}cloudReady=true;await syncToCloud();render();}catch(e){console.error(e);setSyncStatus('기록을 불러오지 못했어요: '+(e.message||'설정을 확인해 주세요.'))}}
-async function signUp(){const email=document.getElementById('authEmail').value.trim(),password=document.getElementById('authPassword').value;if(!email||password.length<6){toast('이메일과 6자 이상의 비밀번호를 입력해 주세요.');return}const {data:result,error}=await supabaseClient.auth.signUp({email,password});if(error){toast(error.message);return}if(result.session){toast('회원가입 및 로그인 완료!')}else{toast('가입 확인 이메일을 확인해 주세요.')}}
-async function signIn(){const email=document.getElementById('authEmail').value.trim(),password=document.getElementById('authPassword').value;if(!email||!password){toast('이메일과 비밀번호를 입력해 주세요.');return}const {error}=await supabaseClient.auth.signInWithPassword({email,password});if(error)toast(error.message);else toast('로그인되었습니다.')}
-document.getElementById('signUpBtn').onclick=signUp;document.getElementById('signInBtn').onclick=signIn;document.getElementById('signOutBtn').onclick=async()=>{await supabaseClient.auth.signOut();toast('로그아웃했습니다.')};
-const KEY='page-check-v1';let data=load();let activeId=data.activeId||data.books[0]?.id||null;
-function load(){try{const x=JSON.parse(localStorage.getItem(KEY));if(x&&Array.isArray(x.books))return x}catch(e){}return {books:[],activeId:null}}
-function saveLocalOnly(){data.activeId=activeId;localStorage.setItem(KEY,JSON.stringify(data))}
+function saveLocalOnly(){data.activeId=activeId;if(currentUser)localStorage.setItem(userStorageKey(currentUser.id),JSON.stringify(data))}
 function save(){saveLocalOnly();scheduleSync()}
 function book(){return data.books.find(b=>b.id===activeId)}
+async function syncToCloud(){
+ const user=currentUser;
+ if(!user||!cloudReady||syncingUserId===user.id)return;
+ syncingUserId=user.id;
+ const snapshot=JSON.parse(JSON.stringify(data));
+ setSyncStatus('저장 중…');
+ try{
+  const {error}=await supabaseClient.from('page_check_data').upsert({user_id:user.id,data:snapshot,updated_at:new Date().toISOString()},{onConflict:'user_id'});
+  if(error)throw error;
+  if(currentUser?.id===user.id)setSyncStatus('모든 기기에 동기화됨');
+ }catch(e){console.error(e);if(currentUser?.id===user.id)setSyncStatus('동기화 실패: '+(e.message||'네트워크를 확인해 주세요.'))}
+ finally{if(syncingUserId===user.id)syncingUserId=null}
+}
+function scheduleSync(){if(!currentUser||!cloudReady)return;clearTimeout(syncTimer);syncTimer=setTimeout(()=>{void syncToCloud()},500)}
+function clearSignedOutView(){clearTimeout(syncTimer);syncTimer=null;authLoadToken++;currentUser=null;cloudReady=false;data=emptyData();activeId=null;setAccountUI(null);setSyncStatus('로그인하면 기록을 불러옵니다.');render()}
+async function handleSignedIn(user){
+ const token=++authLoadToken;
+ currentUser=user;cloudReady=false;clearTimeout(syncTimer);syncTimer=null;
+ setAccountUI(user);setSyncStatus('기존 기록 확인 중…');
+ try{
+  const {data:row,error}=await supabaseClient.from('page_check_data').select('data').eq('user_id',user.id).maybeSingle();
+  if(error)throw error;
+  if(token!==authLoadToken||currentUser?.id!==user.id)return;
+  const localForThisUser=readStorage(userStorageKey(user.id));
+  // Claim any pre-update local records for the first signed-in account, even when its cloud copy exists.
+  // This prevents a later account on the same device from claiming those old records.
+  let legacyOwner=localStorage.getItem(LEGACY_OWNER_KEY);
+  const legacy=readStorage(LEGACY_KEY);
+  if(!legacyOwner&&legacy.books.length){legacyOwner=user.id;localStorage.setItem(LEGACY_OWNER_KEY,user.id)}
+  if(row?.data){
+   // The cloud copy for this account is authoritative; never merge another account's device data.
+   data=validData(row.data);
+  }else if(localForThisUser.books.length){
+   data=localForThisUser;
+  }else{
+   // Migrate the old, unscoped local records only to the account that owns them.
+   data=(legacyOwner===user.id&&legacy.books.length)?legacy:emptyData();
+  }
+  activeId=data.activeId||data.books[0]?.id||null;
+  saveLocalOnly();
+  cloudReady=true;
+  await syncToCloud();
+  if(token===authLoadToken&&currentUser?.id===user.id)render();
+ }catch(e){console.error(e);if(token===authLoadToken&&currentUser?.id===user.id)setSyncStatus('기록을 불러오지 못했어요: '+(e.message||'설정을 확인해 주세요.'))}
+}
+async function signUp(){const email=document.getElementById('authEmail').value.trim(),password=document.getElementById('authPassword').value;if(!email||password.length<6){toast('이메일과 6자 이상의 비밀번호를 입력해 주세요.');return}const {data:result,error}=await supabaseClient.auth.signUp({email,password});if(error){toast(error.message);return}if(result.session){toast('회원가입 및 로그인 완료!')}else{toast('가입 확인 이메일을 확인해 주세요.')}}
+async function signIn(){const email=document.getElementById('authEmail').value.trim(),password=document.getElementById('authPassword').value;if(!email||!password){toast('이메일과 비밀번호를 입력해 주세요.');return}const {error}=await supabaseClient.auth.signInWithPassword({email,password});if(error)toast(error.message);else toast('로그인되었습니다.')}
+document.getElementById('signUpBtn').onclick=signUp;
+document.getElementById('signInBtn').onclick=signIn;
+document.getElementById('signOutBtn').onclick=async()=>{const {error}=await supabaseClient.auth.signOut();if(error){toast('로그아웃에 실패했습니다.');return}clearSignedOutView();toast('로그아웃했습니다.')};
+async function initializeAccount(){
+ const {data:{session}}=await supabaseClient.auth.getSession();
+ if(session)await handleSignedIn(session.user);else{data=emptyData();activeId=null;render();setAccountUI(null)}
+ supabaseClient.auth.onAuthStateChange((_event,session)=>{
+  if(session?.user){void handleSignedIn(session.user)}
+  else clearSignedOutView();
+ });
+}
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7)}
 function toast(s){const t=document.getElementById('toast');t.textContent=s;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),1900)}
 function fmtDate(d){return d?d.replaceAll('-','.') : ''}
@@ -74,9 +130,9 @@ function render(){const b=book();document.getElementById('bookTabs').innerHTML=d
  const by={};for(const r of b.ranges){(by[r.date]??=[]).push(r)}const dates=Object.keys(by).sort().reverse();document.getElementById('history').innerHTML=dates.length?dates.map(d=>{const ps=new Set();by[d].forEach(r=>{for(let p=r.from;p<=r.to;p++)ps.add(p)});return `<div class="history-day"><div class="row between"><strong style="font-size:13px">${fmtDate(d)}</strong><span class="date-pill">${ps.size}쪽 체크</span></div><div class="muted" style="font-size:12px;margin-top:5px">${by[d].map(r=>r.from===r.to?r.from+'쪽':r.from+'~'+r.to+'쪽').join(' · ')}</div></div>`}).join(''):'<div class="empty">날짜별 기록이 여기에 표시됩니다.</div>';
 }
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function addBook(existing){const title=prompt('책 제목을 입력하세요.',existing?.title||'');if(title===null)return;if(!title.trim()){toast('책 제목을 입력해 주세요.');return}const totalRaw=prompt('책의 전체 페이지 수를 입력하세요.',existing?.total||'500');if(totalRaw===null)return;const total=Number(totalRaw);if(!Number.isInteger(total)||total<1||total>10000){toast('전체 페이지 수는 1~10,000 사이로 입력해 주세요.');return}if(existing){existing.title=title.trim();existing.total=total;existing.ranges=existing.ranges.filter(r=>r.to<=total)}else{const b={id:uid(),title:title.trim(),total,ranges:[]};data.books.push(b);activeId=b.id}save();render();toast(existing?'책 정보를 수정했어요.':'책을 추가했어요.')}
+function addBook(existing){if(!currentUser||!cloudReady){toast('기록을 저장하려면 먼저 로그인해 주세요.');return}const title=prompt('책 제목을 입력하세요.',existing?.title||'');if(title===null)return;if(!title.trim()){toast('책 제목을 입력해 주세요.');return}const totalRaw=prompt('책의 전체 페이지 수를 입력하세요.',existing?.total||'500');if(totalRaw===null)return;const total=Number(totalRaw);if(!Number.isInteger(total)||total<1||total>10000){toast('전체 페이지 수는 1~10,000 사이로 입력해 주세요.');return}if(existing){existing.title=title.trim();existing.total=total;existing.ranges=existing.ranges.filter(r=>r.to<=total)}else{const b={id:uid(),title:title.trim(),total,ranges:[]};data.books.push(b);activeId=b.id}save();render();toast(existing?'책 정보를 수정했어요.':'책을 추가했어요.')}
 document.getElementById('addBookTop').onclick=()=>addBook();document.getElementById('editBook').onclick=()=>{const b=book();if(b)addBook(b)};
-document.getElementById('addRange').onclick=()=>{const b=book();if(!b)return;const from=Number(document.getElementById('fromPage').value),to=Number(document.getElementById('toPage').value),date=document.getElementById('readDate').value;if(!Number.isInteger(from)||!Number.isInteger(to)||from<1||to<from||to>b.total){toast(`1~${b.total}쪽 범위에서 올바르게 입력해 주세요.`);return}if(!date){toast('읽은 날짜를 선택해 주세요.');return}b.ranges.push({id:uid(),from,to,date});save();document.getElementById('fromPage').value='';document.getElementById('toPage').value='';render();toast('읽은 페이지를 저장했어요.')};
+document.getElementById('addRange').onclick=()=>{if(!currentUser||!cloudReady){toast('기록을 저장하려면 먼저 로그인해 주세요.');return}const b=book();if(!b)return;const from=Number(document.getElementById('fromPage').value),to=Number(document.getElementById('toPage').value),date=document.getElementById('readDate').value;if(!Number.isInteger(from)||!Number.isInteger(to)||from<1||to<from||to>b.total){toast(`1~${b.total}쪽 범위에서 올바르게 입력해 주세요.`);return}if(!date){toast('읽은 날짜를 선택해 주세요.');return}b.ranges.push({id:uid(),from,to,date});save();document.getElementById('fromPage').value='';document.getElementById('toPage').value='';render();toast('읽은 페이지를 저장했어요.')};
 document.getElementById('readDate').value=new Date().toLocaleDateString('en-CA');render();initializeAccount();
 if('serviceWorker'in navigator&&location.protocol.startsWith('http'))window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
 </script></body></html>
